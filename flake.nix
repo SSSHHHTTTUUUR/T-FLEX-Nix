@@ -1,5 +1,5 @@
 {
-  description = "T-FLEX CAD 17 для NixOS через Wine — команды установки и запуска, NixOS-модули. Дистрибутив не входит: его приносит пользователь";
+  description = "T-FLEX CAD 17 и 18 на x86_64 Linux через Wine: команды установки и запуска, модуль NixOS. Дистрибутив не входит: его приносит пользователь";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -58,6 +58,7 @@
       apps.${system} = {
         default = app "tflex17" "Запустить T-FLEX CAD 17";
         tflex17 = app "tflex17" "Запустить T-FLEX CAD 17";
+        tflex18 = app "tflex18" "Запустить T-FLEX CAD 18";
         install = app "tflex17-install" "Установить T-FLEX CAD 17 из локального дистрибутива";
         deps = app "tflex17-deps" "Установить компоненты поддержки в Wine-префикс";
         doctor = app "tflex17-doctor" "Диагностика Wine, префикса, графики и лицензирования";

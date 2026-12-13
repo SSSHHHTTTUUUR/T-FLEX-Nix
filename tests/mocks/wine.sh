@@ -28,7 +28,7 @@ to_unix() {
 
 # Эмуляция установки продукта: каталог Program Files/<продукт>/Program.
 install_product() {
-  local src=$1 product code
+  local src=$1 product code ver product_key
   product="$(sed -n 's/^MOCK-PRODUCT=//p' "$src" | head -n 1)"
   code="$(sed -n 's/^MOCK-EXIT=//p' "$src" | head -n 1)"
   if [ -n "$code" ] && [ "$code" != 0 ]; then
@@ -37,13 +37,56 @@ install_product() {
   if [ -n "$product" ]; then
     mkdir -p "$prefix/drive_c/Program Files/$product/Program"
     printf 'MOCK-TFLEXCAD\n' >"$prefix/drive_c/Program Files/$product/Program/TFlexCad.exe"
-    printf '\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\{MOCK-%s}] 1\n"DisplayName"="%s"\n"DisplayVersion"="17.0.0.0"\n' \
-      "${#product}" "$product" >>"$prefix/system.reg"
+    # Версия — MOCK-VERSION из .msi, иначе номер в конце названия продукта.
+    ver="$(sed -n 's/^MOCK-VERSION=//p' "$src" | head -n 1)"
+    if [ -z "$ver" ]; then
+      ver="$(printf '%s' "$product" | sed -n 's/.*[^0-9]\([0-9][0-9]*\(\.[0-9][0-9]*\)*\)$/\1/p')"
+    fi
+    [ -n "$ver" ] || ver=17.0.0.0
+    case "$ver" in
+      *.*.*.*) ;;
+      *.*.*) ver="$ver.0" ;;
+      *.*) ver="$ver.0.0" ;;
+      *) ver="$ver.0.0.0" ;;
+    esac
+    printf '\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\{MOCK-%s}] 1\n"DisplayName"="%s"\n"DisplayVersion"="%s"\n"InstallLocation"="C:\\\\Program Files\\\\%s\\\\"\n' \
+      "${#product}" "$product" "$ver" "$product" >>"$prefix/system.reg"
     # Ключ продукта, который пишет установщик T-FLEX (по нему лаунчер
-    # находит профиль пользователя).
-    printf '\n[Software\\\\Top Systems\\\\T-FLEX CAD 3D 17\\\\Rus] 1\n' >>"$prefix/system.reg"
+    # находит профиль пользователя). Номер версии — из метаданных.
+    case "$product" in
+      *Учебн* | *ST*) product_key="T-FLEX CAD ST ${ver%%.*}" ;;
+      *) product_key="T-FLEX CAD 3D ${ver%%.*}" ;;
+    esac
+    {
+      printf '\n[Software\\\\Top Systems\\\\%s\\\\Rus] 1\n' "$product_key"
+      printf '"SetupDirectory"="C:\\\\Program Files\\\\%s\\\\"\n' "$product"
+      printf '"SetupProductName"="%s"\n' "$product"
+      printf '"SetupProductVersion"="%s"\n' "$ver"
+    } >>"$prefix/system.reg"
   fi
   exit 0
+}
+
+# Последнее значение DWORD, записанное через «reg add» в user.reg.
+# «reg delete» того же значения его снимает. Это не реестр Wine.
+reg_query() {
+  local key=$1 name=$2 line val=""
+  local add_prefix del_line
+  [ -n "$key" ] && [ -n "$name" ] || exit 1
+  [ -f "$prefix/user.reg" ] || exit 1
+  # Обратная косая в ключе — литерал, не экранирование шаблона case.
+  add_prefix="reg add ${key} /v ${name} /t REG_DWORD /d "
+  del_line="reg delete ${key} /v ${name} /f"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$line" = "$del_line" ]; then
+      val=""
+    elif [ "${line#"$add_prefix"}" != "$line" ]; then
+      val=${line#"$add_prefix"}
+      val=${val%% *}
+    fi
+  done <"$prefix/user.reg"
+  [ -n "$val" ] || exit 1
+  printf '%s\n    %s    REG_DWORD    0x%x\n' "$key" "$name" "$val"
 }
 
 # Импорт .reg (ASCII): ключи — с удвоенными «\», как в system.reg Wine;
@@ -111,7 +154,11 @@ case "${1:-}" in
     reg_import 32 "$(to_unix "$3")"
     ;;
   reg)
-    printf '%s\n' "$*" >>"$prefix/user.reg"
+    case "${2:-}" in
+      query) reg_query "${3:-}" "${5:-}" ;;
+      add | delete) printf '%s\n' "$*" >>"$prefix/user.reg" ;;
+      *) printf '%s\n' "$*" >>"$prefix/user.reg" ;;
+    esac
     ;;
   start)
     [ "${MOCK_NO_PROGID:-0}" != 1 ] || exit 1
@@ -121,6 +168,8 @@ case "${1:-}" in
     exe=$1
     case "$exe" in
       *[Tt][Ff]lex[Cc]ad.exe)
+        printf 'CAD_LIMIT_ONLY=%s\n' "${TFLEX_GL3_LIMIT_ONLY:-0}" >>"$log"
+        printf 'CAD_LIBS=%s\n' "${LD_LIBRARY_PATH:-}" >>"$log"
         archive=missing
         if [ -f "${LOCALE_ARCHIVE_2_27:-}" ] && [ "$LOCALE_ARCHIVE_2_27" = "${LOCALE_ARCHIVE:-}" ]; then archive=ok; fi
         printf 'run TFlexCad.exe PWD=%s MESA_GL=%s MESA_GLSL=%s COMPAT=%s CTYPE=%s ALL=%s ARCHIVE=%s\n' "$PWD" \

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=T-FLEX CAD 17 — Учебная версия
+GenericName=Система автоматизированного проектирования
+Comment=Учебная версия T-FLEX CAD 17 в Wine
+Exec=env TFLEX_GUI_ERRORS=1 TFLEX_VERSION=17 TFLEX_EDITION=student TFLEX_RENDER=threads @TFLEX_EXEC@ %F
+Icon=tflex17-student
+Terminal=false
+Categories=Graphics;Engineering;
+Keywords=CAD;САПР;T-FLEX;Student;Учебная;17;
+MimeType=application/x-tflex-grb;
+StartupWMClass=tflexcad.exe
+StartupNotify=false

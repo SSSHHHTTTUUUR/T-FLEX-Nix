@@ -1,4 +1,4 @@
-# programs.tflex17 — команды T-FLEX CAD 17 и ярлык в системе.
+# programs.tflex17 — команды T-FLEX CAD 17 и 18 и два ярлыка учебных версий.
 #
 # Модуль только кладёт неизменяемые обёртки в environment.systemPackages.
 # Никаких действий при активации: nixos-rebuild switch не создаёт
@@ -25,7 +25,7 @@ let
 in
 {
   options.programs.tflex17 = {
-    enable = mkEnableOption "T-FLEX CAD 17 через Wine: команды tflex17, tflex17-install, tflex17-doctor и ярлык в меню приложений";
+    enable = mkEnableOption "T-FLEX CAD 17 и 18 через Wine: команды tflex17, tflex18, tflex17-install, tflex17-doctor и два ярлыка учебных версий в меню приложений";
 
     winePackage = mkOption {
       type = types.package;

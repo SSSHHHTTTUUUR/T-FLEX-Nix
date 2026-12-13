@@ -9,6 +9,7 @@
 {
   wine,
   winetricks,
+  binutils,
   coreutils,
   findutils,
   gnugrep,
@@ -19,6 +20,7 @@
   unzip,
   icoutils,
   _7zz,
+  glibc,
   zenity,
   mesa-demos,
   xdpyinfo,
@@ -37,17 +39,23 @@ let
   ];
 in
 {
-  # zenity — окно с ошибкой при запуске из меню приложений.
-  tflex17 = base ++ [ zenity ];
+  # binutils (strings) — версия TFlexCad.exe из VERSIONINFO; zenity — окно
+  # с ошибкой при запуске из меню приложений.
+  tflex17 = base ++ [
+    binutils
+    zenity
+  ];
 
   # winetricks ставит .NET/VC++; unzip — архив компонентов; 7-Zip —
-  # архив дистрибутива (перекодирует имена CP866, см. lib.sh); icoutils —
+  # список и распаковка дистрибутива. 7-Zip 26 отдаёт имена CP866
+  # байтами, их перекодирует iconv из glibc.bin (см. lib.sh). icoutils —
   # иконка из установленного TFlexCad.exe.
   tflex17-install = base ++ [
     winetricks
     unzip
     _7zz
     icoutils
+    glibc.bin
   ];
 
   tflex17-deps = base ++ [
@@ -59,10 +67,12 @@ in
 
   tflex17-wine = base;
 
-  # glxinfo (mesa-demos) и xdpyinfo — проверка OpenGL и X-сервера.
+  # glxinfo (mesa-demos) и xdpyinfo — проверка OpenGL и X-сервера;
+  # strings (binutils) — версия установленного TFlexCad.exe.
   tflex17-doctor = base ++ [
     winetricks
     gawk
+    binutils
     mesa-demos
     xdpyinfo
   ];

@@ -14,3 +14,7 @@ result-*
 *.rpm
 *.iso
 Prerequisites_T-FLEX_Linux*
+
+# Кэш байткода Python
+__pycache__/
+*.pyc

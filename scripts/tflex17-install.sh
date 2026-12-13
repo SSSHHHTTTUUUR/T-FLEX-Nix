@@ -96,6 +96,13 @@ if [ "$quiet" = 1 ] && [ "$kind" = exe ]; then
   tflex_die "--quiet поддерживается только для .msi" 2
 fi
 
+# Сброс чужого каталога должен отказаться своей фразой про переименование.
+# Общая проверка ниже говорит только «ничего не меняю» и до сброса не доходит.
+if [ "$reset" = 1 ]; then
+  case "$(tflex_prefix_state)" in
+    foreign | not-a-dir) tflex_prefix_reset "$assume_yes" ;;
+  esac
+fi
 tflex_prefix_guard
 tflex_ensure_not_running
 
@@ -198,14 +205,27 @@ else
   tflex_warn "компоненты поддержки не установлены (--skip-deps без архива): пропускаю шаги ${TFLEX_POST_STEPS[*]}"
 fi
 
-# 6. Поиск установленной программы по файлам префикса.
-if ! tflex_select_exe; then
+# 6. Поиск установленных программ по файлам префикса. Редакцию и мажор
+# берёт идентичность, не имя каталога и не select «одного продукта».
+mapfile -t installed_exes < <(tflex_find_exes)
+if [ "${#installed_exes[@]}" -eq 0 ]; then
   tflex_die "установщик завершился, но TFlexCad.exe в «$PREFIX/drive_c/Program Files*» не найден. Если ставился модуль или библиотека, сначала установите сам T-FLEX CAD 17."
 fi
-tflex_log "найден T-FLEX CAD: $TFLEX_EXE_FOUND"
-
-# 7. Ярлык даёт пакет (tflex17.desktop); здесь — только иконка из exe.
-tflex_install_icon "$TFLEX_EXE_FOUND"
+for installed_exe in "${installed_exes[@]}"; do
+  tflex_log "найден T-FLEX CAD: $installed_exe"
+  id_rc=0
+  tflex_product_identity "$installed_exe" || id_rc=$?
+  if [ "$id_rc" = 3 ]; then
+    tflex_warn "иконка не извлечена: $TFLEX_ID_ERROR"
+    continue
+  fi
+  [ "$id_rc" = 0 ] || continue
+  case "${TFLEX_ID_MAJOR}:${TFLEX_ID_EDITION}" in
+    17:student) tflex_install_icon "$installed_exe" tflex17-student ;;
+    18:student) tflex_install_icon "$installed_exe" tflex18-student ;;
+    17:commercial) tflex_install_icon "$installed_exe" tflex17 ;;
+  esac
+done
 
 wineserver -w
 if [ "${#failed_extras[@]}" -gt 0 ]; then

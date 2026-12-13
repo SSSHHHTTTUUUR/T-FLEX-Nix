@@ -1,7 +1,7 @@
 # Команды tflex17* — обёртки над Wine для установки и запуска T-FLEX CAD 17.
 #
 # В /nix/store лежат только неизменяемые части: скрипты, Wine, winetricks,
-# ярлык. Wine-префикс с установленным T-FLEX CAD — изменяемые данные
+# ярлыки. Wine-префикс с установленным T-FLEX CAD — изменяемые данные
 # пользователя, он создаётся при первой установке в
 # ${XDG_DATA_HOME:-~/.local/share}/tflex17/prefix (или TFLEX_WINEPREFIX).
 # Дистрибутив T-FLEX при сборке не нужен и не скачивается.
@@ -13,7 +13,6 @@
   lib,
   callPackage,
   writeShellApplication,
-  makeDesktopItem,
   symlinkJoin,
   winetricks,
   glibcLocales,
@@ -25,6 +24,9 @@
   # DPI интерфейса Wine по умолчанию (переменная TFLEX_DPI при запуске
   # главнее); null — не менять настройку префикса.
   dpi ? null,
+  pkgsCross,
+  runCommandCC,
+  libglvnd,
 }:
 
 assert lib.assertMsg (
@@ -49,15 +51,46 @@ let
 
   libText = builtins.readFile ../../scripts/lib.sh;
 
+  # Обход сбоя второго порта FEMEngine.exe. Сборка MinGW: на Linux
+  # бинарник не запускается, его копирует лаунчер в каталог программы.
+  femproxy = pkgsCross.mingwW64.stdenv.mkDerivation {
+    pname = "tflex-femproxy";
+    version = "1";
+    src = ../../scripts;
+    sourceRoot = "scripts";
+    dontConfigure = true;
+    buildPhase = ''
+      runHook preBuild
+      $CC -O2 -Wall -Wextra -Werror -o FEMProxy.exe femproxy.c -lws2_32 -lshell32 -liphlpapi -Wl,--no-insert-timestamp
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 FEMProxy.exe $out/FEMProxy.exe
+      runHook postInstall
+    '';
+  };
+
+  femMemory = runCommandCC "tflex-fem-memory" { } ''
+    bash ${../../scripts}/build-fem-memory.sh "$out"
+  '';
+
+  gl3Present = runCommandCC "tflex-gl3-present" { buildInputs = [ libglvnd ]; } ''
+    bash ${../../scripts}/build-gl3-present.sh "$out" "${lib.getLib libglvnd}/lib/libEGL.so.1"
+  '';
+
   mkCommand =
-    name:
+    name: source:
     writeShellApplication {
       inherit name;
-      runtimeInputs = deps.${name};
+      runtimeInputs = deps.${source};
       # Хостовый PATH дописывается только к запуску самого T-FLEX и к
-      # tflex17-wine: через него Wine открывает ссылки в браузере хоста
+      # *-wine: через него Wine открывает ссылки в браузере хоста
       # (winebrowser → xdg-open). Свои программы в PATH стоят первыми.
       inheritPath = lib.elem name [
+        "tflex"
+        "tflex18"
+        "tflex-wine"
         "tflex17"
         "tflex17-wine"
       ];
@@ -66,52 +99,76 @@ let
         TFLEX_WINE_PACKAGE = "${wine}";
         TFLEX_DEFAULT_DPI = if dpi == null then "" else toString dpi;
         TFLEX_LOCALE_ARCHIVE = "${locales}/lib/locale/locale-archive";
+      }
+      // lib.optionalAttrs (name == "tflex" || name == "tflex17" || name == "tflex18") {
+        TFLEX_INSTANCE_CHECK = "${../../scripts/cad-instance.py}";
+        TFLEX_FEM_GUARD_DEFAULT = "${femMemory}/fem-memory.so";
+        TFLEX_GL3_DIR_DEFAULT = "${gl3Present}";
+        TFLEX_FEMPROXY_DEFAULT = "${femproxy}/FEMProxy.exe";
       };
-      text = libText + "\n" + builtins.readFile (../../scripts + "/${name}.sh");
+      text = libText + "\n" + builtins.readFile (../../scripts + "/${source}.sh");
     };
 
-  commandNames = [
+  # tflex — нейтральное имя; tflex17 и tflex18 — то же тело
+  # scripts/tflex17.sh. Исходники общие, второго префикса нет.
+  commandSources = {
+    tflex = "tflex17";
+    tflex-install = "tflex17-install";
+    tflex-deps = "tflex17-deps";
+    tflex-winecfg = "tflex17-winecfg";
+    tflex-wine = "tflex17-wine";
+    tflex-doctor = "tflex17-doctor";
+    tflex17 = "tflex17";
+    tflex18 = "tflex17";
+    tflex17-install = "tflex17-install";
+    tflex17-deps = "tflex17-deps";
+    tflex17-winecfg = "tflex17-winecfg";
+    tflex17-wine = "tflex17-wine";
+    tflex17-doctor = "tflex17-doctor";
+  };
+  commandPaths = [
+    "tflex"
+    "tflex-install"
+    "tflex-deps"
+    "tflex-winecfg"
+    "tflex-wine"
+    "tflex-doctor"
     "tflex17"
+    "tflex18"
     "tflex17-install"
     "tflex17-deps"
     "tflex17-winecfg"
     "tflex17-wine"
     "tflex17-doctor"
   ];
-  commands = map mkCommand commandNames;
-
-  desktopItem = makeDesktopItem {
-    name = "tflex17";
-    desktopName = "T-FLEX CAD 17";
-    genericName = "Система автоматизированного проектирования";
-    comment = "T-FLEX CAD 17 в Wine (T-FLEX-Nix)";
-    exec = "env TFLEX_GUI_ERRORS=1 tflex17 %F";
-    icon = "tflex17";
-    categories = [
-      "Graphics"
-      "Engineering"
-    ];
-    keywords = [
-      "CAD"
-      "САПР"
-      "T-FLEX"
-    ];
-    mimeTypes = [ "application/x-tflex-grb" ];
-    # Класс окна Wine — имя exe (как StartupWMClass в официальном ярлыке).
-    startupWMClass = "tflexcad.exe";
-  };
+  commands = map (name: mkCommand name commandSources.${name}) commandPaths;
 in
 symlinkJoin {
   pname = "tflex17";
   inherit version;
-  paths = commands ++ [ desktopItem ];
+  paths = commands;
+  # Учебные пункты зовут tflex и сами задают версию и редакцию.
+  # Шим tflex17.desktop зовёт tflex17: имя команды держит мажор 17,
+  # даже если в сессии задан TFLEX_VERSION.
   postBuild = ''
     install -Dm644 ${./tflex17-mime.xml} "$out/share/mime/packages/tflex17.xml"
+    install -d "$out/share/applications"
+    for name in tflex17-student.desktop tflex18-student.desktop tflex17.desktop; do
+      case "$name" in
+        tflex17.desktop) cmd=tflex17 ;;
+        *) cmd=tflex ;;
+      esac
+      sed "s|@TFLEX_EXEC@|$cmd|g" "${./desktops}/$name" > "$out/share/applications/$name"
+      if grep -q '@TFLEX_EXEC@' "$out/share/applications/$name"; then
+        echo "не подставился @TFLEX_EXEC@ в $name" >&2
+        exit 1
+      fi
+    done
   '';
 
   passthru = {
     inherit wine winetricks dpi;
-    commands = commandNames;
+    commands = commandPaths;
   };
 
   meta = {

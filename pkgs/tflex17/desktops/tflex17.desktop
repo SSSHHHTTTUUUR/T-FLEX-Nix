@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+NoDisplay=true
+Name=T-FLEX CAD 17
+GenericName=Система автоматизированного проектирования
+Comment=T-FLEX CAD 17 в Wine
+Exec=env TFLEX_GUI_ERRORS=1 @TFLEX_EXEC@ %F
+Icon=tflex17
+Terminal=false
+Categories=Graphics;Engineering;
+Keywords=CAD;САПР;T-FLEX;
+MimeType=application/x-tflex-grb;
+StartupWMClass=tflexcad.exe
+StartupNotify=false

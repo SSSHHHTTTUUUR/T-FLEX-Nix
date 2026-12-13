@@ -5,8 +5,10 @@
 # запуски, блокировки, обработка ошибок, пробелы в путях. Работу самого
 # T-FLEX CAD и настоящего Wine эти проверки НЕ подтверждают.
 #
-# Запуск: bash tests/scenarios.sh (PATH: tflex17 с фальшивым Wine, zip,
-# coreutils, findutils, gnugrep, gnused, util-linux).
+# Запуск через Nix: nix build .#checks.x86_64-linux.scenarios
+# Запуск без Nix: bash tests/run-local.sh
+# PATH: tflex17 с фальшивым Wine, zip, coreutils, findutils, gnugrep,
+# gnused, util-linux, 7zz или 7z. Фальшивый Wine не проверяет сам T-FLEX CAD.
 
 set -euo pipefail
 
@@ -20,18 +22,24 @@ failed=()
 fresh() {
   HOME="$(mktemp -d "$T/home.XXXXXX")"
   export HOME
+  unset TFLEX_SCOPE TFLEX_IN_SCOPE TFLEX_NEW_INSTANCE TFLEX_GL3_LIMIT_ONLY
+  unset TFLEX_FEM_RESERVE TFLEX_FEM_LIMITS TFLEX_FEM_GUARD TFLEX_FEM_GUARD_DEFAULT TFLEX_FEM_LOG TFLEX_CP
   unset XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME TFLEX_WINEPREFIX TFLEX_PREREQS \
-    TFLEX_EXE TFLEX_DPI TFLEX_VIRTUAL_DESKTOP DISPLAY WAYLAND_DISPLAY \
-    MESA_GL_VERSION_OVERRIDE MESA_GLSL_VERSION_OVERRIDE TFLEX_MESA_OVERRIDE TFLEX_RENDER TFLEX_GUI_ERRORS \
-    LC_ALL LC_CTYPE TFLEX_LC_CTYPE force_compat_shaders
+    TFLEX_EXE TFLEX_VERSION TFLEX_EDITION TFLEX_DPI TFLEX_VIRTUAL_DESKTOP DISPLAY WAYLAND_DISPLAY \
+    MESA_GL_VERSION_OVERRIDE MESA_GLSL_VERSION_OVERRIDE TFLEX_MESA_OVERRIDE TFLEX_RENDER TFLEX_GL3_DIR \
+    TFLEX_GL3_DIR_DEFAULT TFLEX_GUI_ERRORS \
+    LC_ALL LC_CTYPE TFLEX_LC_CTYPE force_compat_shaders TFLEX_WPF_HW TFLEX_SOLVER TFLEX_FEMPROXY \
+    TFLEX_FEMPROXY_DEFAULT
   export MOCK_LOG="$HOME/mock.log"
   : >"$MOCK_LOG"
   PFX="$HOME/.local/share/tflex17/prefix"
 }
 
+# Сценарий крутится в субшелле run. exit 1 завершает только его:
+# return 1 при выключенном errexit (вызов из if) не останавливал тест.
 fail() {
   echo "    $*"
-  return 1
+  exit 1
 }
 
 # expect_fail <регулярное выражение в выводе> <команда…>
@@ -50,11 +58,18 @@ count() {
   echo "$n"
 }
 
+# Номер строки журнала. Выход из fail внутри $(...) убивает только
+# подстановку: сценарий продолжал бы сравнение и получал «integer expected».
+# Поэтому отсутствие строки — это статус 1 на stderr, а вызывающий пишет
+# «$(line_of …) || fail», и exit 1 срабатывает уже в субшелле сценария.
 line_of() {
   local n
   n="$(grep -nF -m1 -- "$1" "$MOCK_LOG" | cut -d: -f1)" || n=""
-  [ -n "$n" ] || fail "в журнале mock нет «$1»"
-  echo "$n"
+  if [ -z "$n" ]; then
+    echo "    в журнале mock нет «$1»" >&2
+    return 1
+  fi
+  printf '%s\n' "$n"
 }
 
 assert_count() {
@@ -67,9 +82,16 @@ assert_count() {
 snapshot() { (cd "$1" && find . -printf '%p %s %T@\n' | LC_ALL=C sort | sha256sum); }
 
 run() {
-  local name=$1 out
+  local name=$1 out rc=0
   out="$T/$name.out"
-  if ("$name") >"$out" 2>&1; then
+  # Родителю set +e нужен, чтобы ненулевой сценарий не оборвал раннер
+  # до записи rc. Субшелл наследует опции, а if вокруг субшелла гасит
+  # errexit у всего сценария. Включать его надо уже внутри.
+  set +e
+  (set -e; "$name") >"$out" 2>&1
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
     passed=$((passed + 1))
     echo "ok   $name"
   else
@@ -165,6 +187,18 @@ t_help() {
   tflex17-winecfg --help >/dev/null
   tflex17-wine --help >/dev/null
   tflex17-doctor --help >/dev/null
+  # Нейтральные имена — те же команды; имя в подсказке берётся из $0.
+  tflex --help | grep -q '^Использование: tflex \['
+  tflex17 --help | grep -q '^Использование: tflex17 \['
+  tflex18 --help | grep -q '^Использование: tflex18 \['
+  tflex --help | grep -q '0.1.0'
+  tflex17-doctor --help | grep -q '0.1.0'
+  tflex17-doctor --help | grep -q -- '--version'
+  tflex-install --help | grep -q -- --prereqs
+  tflex-deps --help | grep -q -- --only
+  tflex-doctor --help >/dev/null
+  tflex-winecfg --help >/dev/null
+  tflex-wine --help >/dev/null
 }
 
 t_missing_installer() {
@@ -212,7 +246,7 @@ t_full_install() {
     'regedit-import view=64 file=fake_hasp.reg' 'regedit-import view=32 file=fake_hasp.reg' \
     'T-FLEX CAD 17.msi] [/l*v]' \
     'regedit-import view=32 file=ado-32.reg' 'regedit-import view=64 file=ado-64.reg'; do
-    n="$(line_of "$s")"
+    n="$(line_of "$s")" || fail "в журнале mock нет «$s»"
     [ "$n" -gt "$prev" ] || fail "шаг «$s» не на своём месте (строка $n, предыдущий $prev)"
     prev=$n
   done
@@ -222,7 +256,8 @@ t_full_install() {
   # Офлайн-кэш winetricks из архива.
   [ -f "$HOME/.cache/winetricks/dotnet48/ndp48-x86-x64-allos-enu.exe" ] || fail "кэш winetricks не скопирован"
   # winetricks получает настоящий загрузчик Wine, а не обёртку bin/wine.
-  grep -qE 'winetricks .*WINE_BIN=/nix/store/[^ ]*/bin/\.wine$' "$MOCK_LOG" || fail "winetricks без WINE_BIN"
+  # На Nix путь лежит в /nix/store, локальный прогон кладёт mock-wine в каталог сборки.
+  grep -qE 'winetricks .*WINE_BIN=.*/bin/\.wine$' "$MOCK_LOG" || fail "winetricks без WINE_BIN"
   # Файлы «после установки» и отметки шагов.
   [ "$(cat "$PFX/drive_c/Program Files/Common Files/System/ado/msadox.dll")" = native64 ] || fail "ADO x64 не скопирован"
   [ "$(cat "$PFX/drive_c/Program Files (x86)/Common Files/System/ado/msadox.dll")" = native32 ] || fail "ADO x86 не скопирован"
@@ -278,6 +313,84 @@ t_deps_commands() {
   assert_count 1 '[wineboot]'
 }
 
+t_render_metadata() {
+  fresh
+  install_ok
+  # Версия — из метаданных установщика, а не из имени каталога: продукт с
+  # версией 18 лежит в каталоге без «18», ключ продукта 18 есть в реестре.
+  local dir cfg18 before
+  dir="$PFX/drive_c/Program Files/CAD Test 2026/Program"
+  mkdir -p "$dir"
+  printf 'MOCK-TFLEXCAD\n' >"$dir/TFlexCad.exe"
+  cat >>"$PFX/system.reg" <<'EOF'
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{MOCK-META-18}] 1
+"DisplayName"="T-FLEX CAD 18"
+"DisplayVersion"="18.0.60.0"
+"InstallLocation"="C:\\Program Files\\CAD Test 2026\\"
+[Software\\Top Systems\\T-FLEX CAD 3D 18\\Rus] 1
+"SetupDirectory"="C:\\Program Files\\CAD Test 2026\\"
+"SetupProductName"="T-FLEX CAD 18"
+"SetupProductVersion"="18.0.60.0"
+EOF
+  cfg18=("$PFX"/drive_c/users/*/AppData/Local/'Top Systems/T-FLEX CAD 3D 18/Rus/Profiles/[Current]/Configuration/configuration.xml')
+  [ ! -e "${cfg18[0]}" ] || fail "профиль 18 создан до запуска"
+  tflex18 || fail "запуск 18 не удался"
+  cfg18=("$PFX"/drive_c/users/*/AppData/Local/'Top Systems/T-FLEX CAD 3D 18/Rus/Profiles/[Current]/Configuration/configuration.xml')
+  [ -f "${cfg18[0]}" ] || fail "версия 18 не определена по метаданным: профиль не создан"
+  grep -q 'ActiveDevice="0"' "${cfg18[0]}" || fail "18 без TFLEX_RENDER: ожидался GL1"
+  local cfg17=("$PFX"/drive_c/users/*/AppData/Local/'Top Systems/T-FLEX CAD 3D 17/Rus/Profiles/[Current]/Configuration/configuration.xml')
+  [ ! -e "${cfg17[0]}" ] || fail "запуск 18 изменил профиль 17"
+
+  # Посторонние настройки XML сохраняются, меняется только ActiveDevice.
+  printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' \
+    '<Settings><Options3D><Options3D><RenderOptions ActiveDevice="0" MSAA="8" Shadows="2"/></Options3D></Options3D><Interface Theme="dark"/></Settings>' >"${cfg18[0]}"
+  TFLEX_RENDER=gl3 tflex18 || fail "запуск gl3 не удался"
+  grep -qF 'ActiveDevice="1" MSAA="8" Shadows="2"' "${cfg18[0]}" || fail "gl3 потерял атрибуты RenderOptions"
+  grep -qF '<Interface Theme="dark"/>' "${cfg18[0]}" || fail "gl3 потерял посторонние настройки XML"
+  before="$(stat -c '%i %y' "${cfg18[0]}")"
+  TFLEX_RENDER=gl3 tflex --version 18 || fail "повторный gl3 не удался"
+  [ "$before" = "$(stat -c '%i %y' "${cfg18[0]}")" ] || fail "повторный запуск переписал неизменившийся configuration.xml"
+  TFLEX_RENDER=keep tflex18 || fail "запуск keep не удался"
+  grep -qF 'ActiveDevice="1"' "${cfg18[0]}" || fail "keep изменил настройку"
+  TFLEX_RENDER=gl1 tflex --version 18 || fail "tflex --version 18 не запустил 18"
+  grep -qF 'ActiveDevice="0"' "${cfg18[0]}" || fail "gl1 не сработал"
+  local egl="$HOME/.local/share/tflex17/lib/gl3"
+  mkdir -p "$egl"
+  : >"$egl/libEGL.so.1"
+  LD_LIBRARY_PATH=/existing TFLEX_RENDER=gl1 tflex18
+  grep -qxF 'CAD_LIBS=/existing' "$MOCK_LOG" || fail "GL1 изменил путь библиотек"
+  LD_LIBRARY_PATH=/existing TFLEX_RENDER=threads tflex18 || fail "запуск threads не удался"
+  [ "$(grep '^CAD_LIMIT_ONLY=' "$MOCK_LOG" | tail -n 1)" = CAD_LIMIT_ONLY=0 ] || fail "CAD 18 не получил обработку кадра"
+  local libs
+  libs="$(sed -n 's/^CAD_LIBS=//p' "$MOCK_LOG" | tail -n 1)"
+  [ "${libs#*:}" = /existing ] && [ -f "${libs%%:*}/libEGL.so.1" ] ||
+    fail "threads не подключил EGL или потерял путь библиотек"
+  grep -qF 'ActiveDevice="1" ShowThreads="false" MSAA="8" Shadows="2"' "${cfg18[0]}" ||
+    fail "threads не добавил ShowThreads или потерял настройки"
+  printf '%s\n' '<Settings><RenderOptions ShowThreads="true" MSAA="8" ActiveDevice="1"/><Assembly ShowThreads="true"/></Settings>' >"${cfg18[0]}"
+  TFLEX_RENDER=gl3 tflex18
+  grep -qF '<RenderOptions ShowThreads="true"' "${cfg18[0]}" || fail "gl3 изменил ShowThreads"
+  TFLEX_RENDER=threads tflex18
+  grep -qxF '<Settings><RenderOptions ShowThreads="false" MSAA="8" ActiveDevice="1"/><Assembly ShowThreads="true"/></Settings>' "${cfg18[0]}" ||
+    fail "threads должен менять только ShowThreads профиля при уже выбранном GL3"
+  before="$(stat -c '%i %y' "${cfg18[0]}")"
+  TFLEX_RENDER=threads tflex18
+  [ "$before" = "$(stat -c '%i %y' "${cfg18[0]}")" ] || fail "threads переписал готовый профиль"
+  [ ! -e "${cfg17[0]}" ] || fail "threads изменил профиль 17"
+  : >"$MOCK_LOG"
+  local out rc=0
+  out="$(tflex --version 18 --edition student 2>&1)" || rc=$?
+  [ "$rc" = 1 ] || fail "commercial 18 запущен как student (rc=$rc): $out"
+  grep -qF 'не запускаю' <<<"$out" || fail "нет отказа редакции: $out"
+  ! grep -qF 'run TFlexCad.exe' "$MOCK_LOG" || fail "student-запрос запустил exe: $(cat "$MOCK_LOG")"
+  for f in "${cfg18[0]%/*}"/.configuration.*; do
+    if [ -e "$f" ]; then
+      fail "остался временный файл настройки: $f"
+    fi
+  done
+}
+
 t_launcher() {
   fresh
   expect_fail 'не установлен' tflex17
@@ -313,13 +426,49 @@ t_launcher() {
   grep -qF 'Control Panel\Desktop /v LogPixels /t REG_DWORD /d 144' "$PFX/user.reg" || fail "TFLEX_DPI не записан"
   expect_fail 'TFLEX_DPI должен быть' env TFLEX_DPI=huge tflex17
   expect_fail 'TFLEX_DPI должен быть' env TFLEX_DPI=1000 tflex17
-  # Учебная версия: настройки — под ключом «T-FLEX CAD ST 17», а не «3D 17».
+  # Учебная версия: и ключ, и DisplayName — учебные. Каталог установки тот же.
   sed -i 's/T-FLEX CAD 3D 17/T-FLEX CAD ST 17/' "$PFX/system.reg"
+  sed -i 's/"DisplayName"="T-FLEX CAD 17"/"DisplayName"="T-FLEX CAD Учебная Версия 17"/' "$PFX/system.reg"
   TFLEX_RENDER=gl1 tflex17
   grep -qF 'T-FLEX CAD ST 17\Rus\Profiles\[Current]\Options /v USED_COMMON_3D_IMPORT_MULTIPROCESS' "$PFX/user.reg" ||
     fail "USED_COMMON_3D_IMPORT_MULTIPROCESS не записан в ключ учебной версии"
   cfg=("$PFX"/drive_c/users/*/AppData/Local/'Top Systems/T-FLEX CAD ST 17/Rus/Profiles/[Current]/Configuration/configuration.xml')
   [ -f "${cfg[0]}" ] || fail "TFLEX_RENDER: не создан профиль учебной версии"
+  mv -- "${cfg[0]}" "${cfg[0]}.gl1"
+  mkdir -p "$HOME/.local/share/tflex17/lib/gl3"
+  : >"$HOME/.local/share/tflex17/lib/gl3/libEGL.so.1"
+  LD_LIBRARY_PATH=/unchanged TFLEX_RENDER=threads tflex17 --edition student
+  libs="$(sed -n 's/^CAD_LIBS=//p' "$MOCK_LOG" | tail -n 1)"
+  egl="${libs%:/unchanged}"
+  [ "$libs" = "$egl:/unchanged" ] || fail "CAD 17 потерял путь EGL: $libs"
+  [ -f "$egl/libEGL.so.1" ] || fail "CAD 17 подставил каталог без libEGL.so.1: $egl"
+  grep -qxF 'CAD_LIMIT_ONLY=1' "$MOCK_LOG" || fail "CAD 17 подключил обработку кадра CAD 18"
+  grep -qF '<RenderOptions ActiveDevice="1" ShowThreads="false"/>' "${cfg[0]}" ||
+    fail "threads не создал профиль учебной 17"
+  mv "$PFX" "${PFX%/*}/student17"
+  TFLEX_VERSION=17 TFLEX_EDITION=student tflex || fail "ярлык 17 не выбрал отдельный префикс"
+  expect_fail 'не установлен' env TFLEX_WINEPREFIX="$PFX" TFLEX_VERSION=17 TFLEX_EDITION=student tflex
+  expect_fail 'не установлен' tflex18 --edition student
+}
+
+t_scope() {
+  fresh
+  install_ok
+  expect_fail 'TFLEX_SCOPE' env TFLEX_SCOPE=bad tflex17
+  mkdir -p "$HOME/mock"
+  cat >"$HOME/mock/systemd-run" <<'SCOPE'
+#!/bin/sh
+printf '%s\n' "$*" >>"$HOME/scope.log"
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+SCOPE
+  chmod +x "$HOME/mock/systemd-run"
+  PATH="$HOME/mock:$PATH" TFLEX_SCOPE=on tflex17
+  grep -qF -- '--slice=app-tflex.slice -p MemoryHigh=5G -p MemoryMax=7G' "$HOME/scope.log" ||
+    fail "не заданы лимиты scope"
+  PATH="$HOME/mock:$PATH" TFLEX_SCOPE=off tflex17
+  [ "$(wc -l <"$HOME/scope.log")" = 1 ] || fail "повторный вход в scope"
 }
 
 t_launcher_files() {
@@ -378,9 +527,12 @@ t_pack_installer() {
     fail "установка пакета не удалась: $(cat "$HOME/out")"
   # Имена из CP866 дошли до msiexec в UTF-8, без «?».
   local m l a
-  m="$(line_of 'T-FLEX CAD Учебная Версия 17.msi] [/l*v]')"
-  l="$(line_of 'Стандартные элементы 17.msi] [/l*v]')"
-  a="$(line_of 'file=ado-32.reg')"
+  m="$(line_of 'T-FLEX CAD Учебная Версия 17.msi] [/l*v]')" ||
+    fail "в журнале mock нет msiexec главного продукта"
+  l="$(line_of 'Стандартные элементы 17.msi] [/l*v]')" ||
+    fail "в журнале mock нет msiexec библиотеки"
+  a="$(line_of 'file=ado-32.reg')" ||
+    fail "в журнале mock нет ado-32.reg"
   [ "$m" -lt "$l" ] || fail "библиотека поставлена раньше T-FLEX CAD"
   [ "$l" -lt "$a" ] || fail "шаги после установки выполнены раньше библиотеки"
   assert_count 0 'grdcontrol'
@@ -523,7 +675,10 @@ t_tahoma_failure() {
   grep -q 'winetricks tahoma завершился с ошибкой' "$HOME/install.out" || fail "нет предупреждения о шрифте"
   [ ! -e "$PFX/.tflex17/steps/tahoma.done" ] || fail "неудачный шаг tahoma отмечен выполненным"
   [ -f "$PFX/.tflex17/steps/vcredist.done" ] || fail "шаги после tahoma не выполнены"
-  tflex17-deps --list | grep -qE 'tahoma +не выполнен' || fail "tahoma не в списке невыполненных"
+  # Не через «list | grep -q»: grep -q закрывает канал, deps получает
+  # SIGPIPE, а pipefail считает сценарий проваленным при найденной строке.
+  list="$(tflex17-deps --list)"
+  grep -qE 'tahoma +не выполнен' <<<"$list" || fail "tahoma не в списке невыполненных: $list"
   tflex17-deps >/dev/null 2>&1 || fail "повтор tflex17-deps не удался"
   [ -f "$PFX/.tflex17/steps/tahoma.done" ] || fail "tahoma не выполнен при повторе"
 }
@@ -542,12 +697,185 @@ t_several_products() {
   install_ok
   tflex17-install "$FX/downloads dir/T-FLEX CAD Учебная Версия 17.msi" >/dev/null 2>&1
   : >"$MOCK_LOG"
-  tflex17 2>"$HOME/err" || fail "запуск не удался"
-  grep -q 'найдено несколько установок' "$HOME/err" || fail "нет сообщения о нескольких установках"
-  grep -q 'Program Files/T-FLEX CAD 17/Program' "$MOCK_LOG" || fail "выбрана не первая установка"
+  local out rc=0
+  out="$(tflex17 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || fail "несколько редакций запустились: $out"
+  grep -qF 'несколько T-FLEX CAD' <<<"$out" || fail "нет текста о нескольких: $out"
+  grep -qF 'ни один не запущен' <<<"$out" || fail "нет «ни один не запущен»: $out"
+  ! grep -q 'найдено несколько установок' <<<"$out" || fail "старый текст: $out"
+  ! grep -qF 'run TFlexCad.exe' "$MOCK_LOG" || fail "TFlexCad.exe запущен: $(cat "$MOCK_LOG")"
   : >"$MOCK_LOG"
-  TFLEX_EXE="$PFX/drive_c/Program Files/T-FLEX CAD Учебная Версия 17/Program/TFlexCad.exe" tflex17
+  tflex17 --edition student || fail "учебная редакция не запустилась"
+  grep -q 'Учебная Версия 17/Program' "$MOCK_LOG" || fail "выбран не учебный exe: $(cat "$MOCK_LOG")"
+  : >"$MOCK_LOG"
+  TFLEX_EXE="$PFX/drive_c/Program Files/T-FLEX CAD Учебная Версия 17/Program/TFlexCad.exe" tflex17 ||
+    fail "TFLEX_EXE не учтён"
   grep -q 'Учебная Версия 17/Program' "$MOCK_LOG" || fail "TFLEX_EXE не учтён"
+  : >"$MOCK_LOG"
+  TFLEX_EDITION=student tflex17 || fail "TFLEX_EDITION=student не выбрал учебную редакцию"
+  grep -q 'Учебная Версия 17/Program' "$MOCK_LOG" || fail "TFLEX_EDITION=student не выбрал учебную редакцию"
+}
+
+t_version_conflict() {
+  fresh
+  : >"$MOCK_LOG"
+  local out rc=0
+  out="$(tflex17 --version 18 2>&1)" || rc=$?
+  [ "$rc" = 2 ] || fail "rc=$rc, ожидался 2: $out"
+  grep -qF 'конфликт версии' <<<"$out" || fail "нет конфликта: $out"
+  grep -qF 'имя команды задаёт 17, а флаг --version задаёт 18' <<<"$out" || fail "текст конфликта: $out"
+  [ "$(count 'wine')" = 0 ] || fail "wine вызывался: $(cat "$MOCK_LOG")"
+}
+
+t_missing_edition() {
+  fresh
+  install_ok
+  : >"$MOCK_LOG"
+  local out rc=0
+  out="$(tflex --version 17 --edition student 2>&1)" || rc=$?
+  [ "$rc" = 1 ] || fail "rc=$rc, ожидался 1: $out"
+  grep -qF 'Другую версию и редакцию не запускаю' <<<"$out" || fail "нет отказа: $out"
+  [ "$(count 'wine')" = 0 ] || fail "wine вызывался: $(cat "$MOCK_LOG")"
+  ! grep -qF 'run TFlexCad.exe' "$MOCK_LOG" || fail "exe запущен"
+}
+
+t_lying_directory() {
+  fresh
+  install_ok
+  local lie="$PFX/drive_c/Program Files/T-FLEX CAD Учебная Версия 17/Program"
+  mkdir -p "$lie"
+  printf 'MOCK-TFLEXCAD\n' >"$lie/TFlexCad.exe"
+  cat >>"$PFX/system.reg" <<'EOF'
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{MOCK-LIE-18}] 1
+"DisplayName"="T-FLEX CAD Учебная Версия 18"
+"DisplayVersion"="18.0.60.0"
+"InstallLocation"="C:\\Program Files\\T-FLEX CAD Учебная Версия 17\\"
+[Software\\Top Systems\\T-FLEX CAD ST 18\\Rus] 1
+"SetupDirectory"="C:\\Program Files\\T-FLEX CAD Учебная Версия 17\\"
+"SetupProductName"="T-FLEX CAD Учебная Версия 18"
+"SetupProductVersion"="18.0.60.0"
+EOF
+  : >"$MOCK_LOG"
+  tflex --version 18 --edition student || fail "лживый каталог не выбран как 18 student"
+  grep -q 'Учебная Версия 17/Program' "$MOCK_LOG" || fail "запущен не каталог с идентичностью 18: $(cat "$MOCK_LOG")"
+  : >"$MOCK_LOG"
+  tflex17 || fail "tflex17 не запустил коммерческую 17"
+  grep -q 'Program Files/T-FLEX CAD 17/Program' "$MOCK_LOG" || fail "tflex17 запустил не коммерческую 17: $(cat "$MOCK_LOG")"
+  ! grep -q 'Учебная Версия 17/Program' "$MOCK_LOG" || fail "tflex17 запустил каталог с именем учебной 17"
+}
+
+t_only_major_18() {
+  fresh
+  msi "$HOME/only18.msi" "T-FLEX CAD Учебная Версия 18"
+  tflex17-install --prereqs "$ZIP_PRE" "$HOME/only18.msi" >"$HOME/install.out" 2>&1 ||
+    fail "установка 18 не удалась: $(cat "$HOME/install.out")"
+  : >"$MOCK_LOG"
+  local out rc=0
+  out="$(tflex 2>&1)" || rc=$?
+  [ "$rc" = 1 ] || fail "tflex при одной 18: rc=$rc: $out"
+  grep -qF 'не запускаю' <<<"$out" || fail "tflex не отказался: $out"
+  rc=0
+  out="$(tflex17 2>&1)" || rc=$?
+  [ "$rc" = 1 ] || fail "tflex17 при одной 18: rc=$rc: $out"
+  [ "$(count 'wine')" = 0 ] || fail "wine вызывался: $(cat "$MOCK_LOG")"
+  tflex18 || fail "tflex18 не запустил единственную 18"
+  grep -q 'Учебная Версия 18/Program' "$MOCK_LOG" || fail "tflex18 запустил не 18: $(cat "$MOCK_LOG")"
+}
+
+t_progid_unparsed() {
+  fresh
+  install_ok
+  printf '%s\n' \
+    '' \
+    '[Software\\Classes\\TFLEX.Document\\shell\\open\\command] 1' \
+    '@="rundll32.exe missing"' \
+    >>"$PFX/system.reg"
+  : >"$MOCK_LOG"
+  (cd "$FX/docs dir" && tflex17 "My Drawing.grb") || fail "открытие файла не удалось"
+  ! grep -qF '[/ProgIDOpen]' "$MOCK_LOG" || fail "неразобранная команда всё же открыта через ProgID: $(cat "$MOCK_LOG")"
+  grep -qF 'My Drawing.grb' "$MOCK_LOG" || fail "файл не передан аргументом: $(cat "$MOCK_LOG")"
+}
+
+t_solver_publish_failure() {
+  fresh
+  install_ok
+  local prog ini before stub
+  prog="$PFX/drive_c/Program Files/T-FLEX CAD 17/Program"
+  ini="$prog/TFAnalysis.ini"
+  printf 'engine\n' >"$prog/FEMEngine.exe"
+  printf 'proxy-bytes\n' >"$HOME/FEMProxy.exe"
+  write_ini "$ini" $'[CONFIGURATION]\r\nBase=2\r\nKeep=сохранить\r\n[SETTINGS]\r\nRegistryName0=T-FLEX FEA 17\\Rus\r\n'
+  stub="$HOME/stubbin"
+  mkdir -p "$stub"
+  real_iconv="$(command -v iconv)"
+  cat >"$stub/iconv" <<EOF
+#!/bin/sh
+prev=
+for a in "\$@"; do
+  if [ "\$prev" = "-f" ] && [ "\$a" = "UTF-8" ]; then
+    exit 1
+  fi
+  prev=\$a
+done
+exec ${real_iconv} "\$@"
+EOF
+  chmod 755 "$stub/iconv"
+  before="$(sha256sum "$ini" | awk '{print $1}')"
+  PATH="$stub:$PATH" TFLEX_FEMPROXY="$HOME/FEMProxy.exe" tflex17 || fail "сбой записи ini остановил запуск"
+  [ "$before" = "$(sha256sum "$ini" | awk '{print $1}')" ] || fail "сбой iconv опубликовал ini"
+  [ ! -e "$ini.bak-tflex" ] || fail "сбой iconv создал bak"
+  [ -z "$(find "$prog" -name '.tfanalysis.*' -print -quit)" ] || fail "остался временный ini"
+
+  printf 'old-proxy\n' >"$prog/FEMProxy.exe"
+  printf 'new-proxy\n' >"$HOME/FEMProxy.exe"
+  real_cp="$(command -v cp)"
+  cat >"$stub/cp" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  base=\${a##*/}
+  case "\$base" in
+    .FEMProxy.*) exit 1 ;;
+  esac
+done
+exec ${real_cp} "\$@"
+EOF
+  chmod 755 "$stub/cp"
+  before="$(sha256sum "$ini" | awk '{print $1}')"
+  PATH="$stub:$PATH" TFLEX_CP="$stub/cp" TFLEX_FEMPROXY="$HOME/FEMProxy.exe" tflex17 || fail "сбой копии прокси остановил запуск"
+  cmp -s "$prog/FEMProxy.exe" <(printf 'old-proxy\n') || fail "сбой cp затёр FEMProxy.exe"
+  [ "$before" = "$(sha256sum "$ini" | awk '{print $1}')" ] || fail "сбой cp всё же переписал ini"
+  ! read_ini "$ini" | grep -q 'SolverPath=' || fail "SolverPath записан после сбоя копии"
+  [ -z "$(find "$prog" -name '.FEMProxy.*' -print -quit)" ] || fail "осталась временная копия прокси"
+}
+
+t_progid_foreign() {
+  fresh
+  install_ok
+  printf '%s\n' \
+    '' \
+    '[Software\\Classes\\TFLEX.Document\\shell\\open\\command] 1' \
+    '@="\"C:\\Program Files\\Other CAD\\Program\\TFlexCad.exe\" \"%1\""' \
+    >>"$PFX/system.reg"
+  : >"$MOCK_LOG"
+  (cd "$FX/docs dir" && tflex17 "My Drawing.grb") || fail "открытие файла не удалось"
+  ! grep -qF '[/ProgIDOpen]' "$MOCK_LOG" || fail "чужой ProgID всё же вызван: $(cat "$MOCK_LOG")"
+  grep -qF "run TFlexCad.exe PWD=$PFX/drive_c/Program Files/T-FLEX CAD 17/Program" "$MOCK_LOG" ||
+    fail "файл открыт не выбранным exe: $(cat "$MOCK_LOG")"
+  grep -qF 'My Drawing.grb' "$MOCK_LOG" || fail "файл не передан аргументом"
+}
+
+t_doctor_missing_pair() {
+  fresh
+  install_ok
+  : >"$MOCK_LOG"
+  local out rc=0
+  out="$(tflex17-doctor --version 18 --edition student 2>&1)" || rc=$?
+  [ "$rc" = 1 ] || fail "doctor rc=$rc: $out"
+  grep -qF '[FAIL]' <<<"$out" || fail "нет [FAIL]: $out"
+  grep -qF 'не найден T-FLEX CAD 18 редакции student' <<<"$out" || fail "нет текста: $out"
+  ! grep -qF 'run TFlexCad.exe' "$MOCK_LOG" || fail "doctor запустил exe: $(cat "$MOCK_LOG")"
+  ! grep -qF '[reg] [query]' "$MOCK_LOG" || fail "doctor вызвал wine reg query: $(cat "$MOCK_LOG")"
 }
 
 t_prefix_paths() {
@@ -590,11 +918,98 @@ t_doctor() {
   # В песочнице нет дисплея — это ошибка графики, код 1.
   [ "$rc" = 1 ] || fail "doctor без дисплея: rc=$rc"
   grep -q 'DISPLAY не задан' <<<"$out" || fail "doctor не сообщил об отсутствии дисплея"
+  # Настройка профиля 18 и журнал запуска: doctor отделяет настройку от
+  # фактического запуска и не заявляет отрисовку по ActiveDevice.
+  local user cfg18 tmpd
+  user=${USER:-$(id -un)}
+  cfg18="$PFX/drive_c/users/$user/AppData/Local/Top Systems/T-FLEX CAD ST 18/Rus/Profiles/[Current]/Configuration/configuration.xml"
+  mkdir -p "$(dirname -- "$cfg18")"
+  printf '%s\n' '<Settings><RenderOptions><RenderOptions ActiveDevice="0" MSAA="8"/></RenderOptions></Settings>' >"$cfg18"
+  tmpd="$PFX/drive_c/users/$user/AppData/Local/Temp"
+  mkdir -p "$tmpd"
+  printf "2026-01-01 00:00:00.000 [0.1]: ERROR: Can't load C:\\\\test\\\\RenderDeviceGL3 library\n" >"$tmpd/tflexcad-18.0.60.0_test.log"
+  out="$(tflex17-doctor 2>&1)" || rc=$?
+  grep -q 'настройка ActiveDevice=0 (GL1)' <<<"$out" || fail "doctor не пометил ActiveDevice как настройку: $out"
+  grep -q 'RenderDeviceGL3 не инициализировался' <<<"$out" || fail "doctor не прочитал ошибку GL3 из журнала: $out"
+  ! grep -q 'все 3D-окна отрисовываются' <<<"$out" || fail "doctor заявляет отрисовку по ActiveDevice"
+  printf '%s\n' '<Settings><RenderOptions><RenderOptions MSAA="8"/></RenderOptions></Settings>' >"$cfg18"
+  out="$(tflex17-doctor 2>&1)" || rc=$?
+  ! grep -q 'настройка ActiveDevice=0 (GL1)' <<<"$out" || fail "doctor назвал GL1 профиль без ActiveDevice: $out"
+  grep -q 'ActiveDevice не распознан' <<<"$out" || fail "doctor не сообщил о нераспознанном ActiveDevice: $out"
+  printf '%s\n' '<Settings><RenderOptions><RenderOptions ActiveDevice="0" MSAA="8"/></RenderOptions></Settings>' >"$cfg18"
   # doctor ничего не меняет.
   local before
   before="$(snapshot "$HOME/.local")"
   tflex17-doctor >/dev/null 2>&1 || :
   [ "$(snapshot "$HOME/.local")" = "$before" ] || fail "doctor изменил файлы"
+}
+
+# UTF-16LE с одной меткой BOM. Аргумент — текст без BOM.
+write_ini() {
+  local dest=$1 body=$2
+  mkdir -p "$(dirname -- "$dest")"
+  printf '\377\376' >"$dest"
+  printf '%s' "$body" | iconv -f UTF-8 -t UTF-16LE >>"$dest"
+}
+
+read_ini() {
+  iconv -f UTF-16 -t UTF-8 -- "$1" | sed '1s/^\xef\xbb\xbf//'
+}
+
+t_wpf_solver() {
+  fresh
+  install_ok
+  local prog ini before adds
+  prog="$PFX/drive_c/Program Files/T-FLEX CAD 17/Program"
+  ini="$prog/TFAnalysis.ini"
+  printf 'proxy-bytes\n' >"$HOME/FEMProxy.exe"
+  write_ini "$ini" $'[CONFIGURATION]\r\nBase=2\r\nKeep=сохранить\r\n[SETTINGS]\r\nRegistryName0=T-FLEX FEA 17\\Rus\r\n'
+  : >"$MOCK_LOG"
+  TFLEX_FEMPROXY="$HOME/FEMProxy.exe" tflex17 || fail "запуск с прокси не удался"
+  [ ! -f "$prog/FEMEngine.exe" ] || fail "FEMEngine.exe появился без установки модуля"
+  [ ! -f "$prog/FEMProxy.exe" ] || fail "FEMProxy.exe скопирован без модуля анализа"
+  # Модуля анализа нет: ini не тронут, ключ WPF записан один раз.
+  grep -q 'Keep=сохранить' <<<"$(read_ini "$ini")" || fail "ini изменён без FEMEngine.exe"
+  ! grep -q 'SolverPath=' <<<"$(read_ini "$ini")" || fail "SolverPath записан без FEMEngine.exe"
+  adds="$(grep -cF 'Avalon.Graphics /v DisableHWAcceleration /t REG_DWORD /d 1' "$PFX/user.reg" || true)"
+  [ "$adds" = 1 ] || fail "DisableHWAcceleration записан $adds раз, ожидался 1"
+  before="$(stat -c '%i %y' "$ini")"
+  TFLEX_FEMPROXY="$HOME/FEMProxy.exe" tflex17 || fail "повторный запуск не удался"
+  [ "$before" = "$(stat -c '%i %y' "$ini")" ] || fail "повторный запуск переписал ini без модуля анализа"
+  adds="$(grep -cF 'Avalon.Graphics /v DisableHWAcceleration /t REG_DWORD /d 1' "$PFX/user.reg" || true)"
+  [ "$adds" = 1 ] || fail "повторный запуск снова записал DisableHWAcceleration ($adds)"
+
+  printf 'engine\n' >"$prog/FEMEngine.exe"
+  TFLEX_FEMPROXY="$HOME/FEMProxy.exe" tflex17 || fail "запуск с FEMEngine не удался"
+  [ -f "$prog/FEMProxy.exe" ] || fail "FEMProxy.exe не скопирован"
+  cmp -s "$HOME/FEMProxy.exe" "$prog/FEMProxy.exe" || fail "скопирован не тот FEMProxy.exe"
+  read_ini "$ini" | grep -q 'SolverPath=.*FEMProxy\.exe' || fail "SolverPath не указывает на FEMProxy.exe: $(read_ini "$ini")"
+  read_ini "$ini" | grep -q 'Keep=сохранить' || fail "кириллица или чужая строка ini потеряна: $(read_ini "$ini")"
+  read_ini "$ini" | grep -q 'Base=2' || fail "секция CONFIGURATION потеряна"
+  read_ini "$ini" | grep -qF 'RegistryName0=T-FLEX FEA 17\Rus' || fail "RegistryName0 потерян"
+  [ -f "$ini.bak-tflex" ] || fail "нет отката TFAnalysis.ini.bak-tflex"
+  before="$(sha256sum "$ini" | awk '{print $1}')"
+  TFLEX_FEMPROXY="$HOME/FEMProxy.exe" tflex17 || fail "повтор с тем же SolverPath не удался"
+  [ "$before" = "$(sha256sum "$ini" | awk '{print $1}')" ] || fail "совпадающий SolverPath переписал ini"
+
+  TFLEX_SOLVER=native TFLEX_FEMPROXY="$HOME/FEMProxy.exe" tflex17 || fail "откат native не удался"
+  ! read_ini "$ini" | grep -q 'SolverPath=' || fail "native не убрал SolverPath: $(read_ini "$ini")"
+  read_ini "$ini" | grep -q 'Keep=сохранить' || fail "native потерял чужую строку"
+  [ -f "$prog/FEMEngine.exe" ] || fail "native затронул FEMEngine.exe"
+
+  expect_fail 'TFLEX_WPF_HW' env TFLEX_WPF_HW=maybe tflex17
+  expect_fail 'TFLEX_SOLVER' env TFLEX_SOLVER=maybe tflex17
+  expect_fail 'TFLEX_FEM_LIMITS' env TFLEX_FEM_LIMITS=4096:3072:2048 tflex17
+  expect_fail 'TFLEX_FEM_LIMITS' env TFLEX_FEM_LIMITS=1:2:0 tflex17
+  expect_fail 'TFLEX_FEM_LIMITS' env TFLEX_FEM_LIMITS=bogus tflex17
+  expect_fail 'TFLEX_FEM_RESERVE' env TFLEX_FEM_RESERVE=bad tflex17
+  TFLEX_FEM_LIMITS=off tflex17
+  TFLEX_FEM_LIMITS=2048:3072:1024 tflex17
+  : >"$PFX/user.reg"
+  printf 'reg add HKEY_CURRENT_USER\\Software\\Microsoft\\Avalon.Graphics /v DisableHWAcceleration /t REG_DWORD /d 1 /f\n' >>"$PFX/user.reg"
+  TFLEX_WPF_HW=1 tflex17 || fail "TFLEX_WPF_HW=1 не запустился"
+  grep -qF 'reg delete HKEY_CURRENT_USER\Software\Microsoft\Avalon.Graphics /v DisableHWAcceleration /f' "$PFX/user.reg" ||
+    fail "TFLEX_WPF_HW=1 не удалил DisableHWAcceleration"
 }
 
 # ------------------------------------------------------------ запуск

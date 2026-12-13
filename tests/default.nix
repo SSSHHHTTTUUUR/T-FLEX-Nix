@@ -4,7 +4,7 @@
 #   scenarios        — сценарии команд на фальшивом Wine (tests/mocks);
 #   shellcheck       — скрипты, фальшивый Wine и сами сценарии;
 #   safety           — в скриптах нет опасных операций;
-#   desktop          — ярлык и тип файлов проходят валидаторы;
+#   desktop          — ярлыки и тип файлов проходят валидаторы;
 #   format           — оформление .nix (nixfmt);
 #   module-eval      — programs.tflex17 и services.tflex17-licensing;
 #   sentinel-hasplm  — сборка службы HASP из фальшивого архива;
@@ -40,6 +40,7 @@ let
     root = ../.;
     fileset = lib.fileset.unions [
       ../flake.nix
+      ../install-fedora.sh
       ../pkgs
       ../modules
       ../scripts
@@ -142,11 +143,40 @@ in
         touch "$out"
       '';
 
-  shellcheck = runCommand "tflex17-test-shellcheck" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
-    cd ${src}
-    shellcheck -s bash scripts/*.sh tests/*.sh tests/mocks/*.sh
+  cad-instance =
+    runCommand "tflex-instance-test"
+      {
+        nativeBuildInputs = [
+          pkgs.python3
+          pkgs.procps
+        ];
+      }
+      ''
+        python3 -B ${src}/tests/test_cad_instance.py
+        touch "$out"
+      '';
+
+  fem-memory = pkgs.runCommandCC "tflex-fem-memory-test" { } ''
+    bash ${src}/tests/fem-memory.sh "$PWD/fem"
     touch "$out"
   '';
+
+  gl3-present = pkgs.runCommandCC "tflex-gl3-test" { buildInputs = [ pkgs.libglvnd ]; } ''
+    cc -Wall -Wextra -Werror -UNDEBUG ${src}/tests/gl3-present.c -ldl -o check-gl3
+    ./check-gl3
+    touch "$out"
+  '';
+
+  shellcheck =
+    runCommand "tflex17-test-shellcheck"
+      {
+        nativeBuildInputs = [ pkgs.shellcheck ];
+      }
+      ''
+        cd ${src}
+        shellcheck -s bash scripts/*.sh tests/*.sh tests/mocks/*.sh install-fedora.sh
+        touch "$out"
+      '';
 
   # Единственное удаление — временный каталог mktemp в tflex_cleanup;
   # нет sudo, нет записи в системные каталоги, нет «|| true».
@@ -154,8 +184,14 @@ in
     cd ${src}/scripts
     fail() { echo "safety: $*" >&2; exit 1; }
     if ! rms="$(grep -nE '(^|[^[:alnum:]_-])rm[[:space:]]' *.sh)"; then rms=""; fi
-    [ "$(printf '%s\n' "$rms" | grep -c .)" = 1 ] || fail "ожидалось одно удаление, найдено: $rms"
+    [ "$(printf '%s\n' "$rms" | grep -c .)" = 6 ] || fail "ожидалось шесть удалений, найдено: $rms"
     printf '%s\n' "$rms" | grep -qF 'rm -rf -- "$TFLEX_TMP"' || fail "удаление не временного каталога: $rms"
+    [ "$(printf '%s\n' "$rms" | grep -cF 'rm -f -- "$tmp"')" = 5 ] ||
+      fail "удаление временного файла настройки: $rms"
+    ! printf '%s\n' "$rms" | grep -vF 'rm -rf -- "$TFLEX_TMP"' | grep -vF 'rm -f -- "$tmp"' | grep -q . ||
+      fail "неожиданное удаление: $rms"
+    grep -q 'mktemp -- "$dir/.configuration.XXXXXX"' lib.sh ||
+      fail "временный файл настройки создаётся не рядом с configuration.xml"
     grep -n -B3 'rm -rf -- "$TFLEX_TMP"' lib.sh | grep -qF '"$TFLEX_CACHE"/tmp.????????)' ||
       fail "удаление временного каталога без проверки пути"
     ! grep -nE '(^|[^[:alnum:]_])sudo([^[:alnum:]_]|$)' *.sh || fail "найден sudo"
@@ -178,8 +214,22 @@ in
       }
       ''
         p=${self.packages.x86_64-linux.default}
-        desktop-file-validate "$p/share/applications/tflex17.desktop"
+        for f in tflex17.desktop tflex17-student.desktop tflex18-student.desktop; do
+          desktop-file-validate "$p/share/applications/$f"
+          grep -q '%F' "$p/share/applications/$f"
+          grep -qx 'StartupNotify=false' "$p/share/applications/$f"
+        done
+        grep -qx 'Name=T-FLEX CAD 17 — Учебная версия' "$p/share/applications/tflex17-student.desktop"
+        grep -qx 'Name=T-FLEX CAD 18 — Учебная версия' "$p/share/applications/tflex18-student.desktop"
+        grep -qx 'NoDisplay=true' "$p/share/applications/tflex17.desktop"
+        if grep -qx 'NoDisplay=true' "$p/share/applications/tflex17-student.desktop" \
+          || grep -qx 'NoDisplay=true' "$p/share/applications/tflex18-student.desktop"; then
+          echo "видимый учебный ярлык скрыт" >&2
+          exit 1
+        fi
         grep -qx 'Exec=env TFLEX_GUI_ERRORS=1 tflex17 %F' "$p/share/applications/tflex17.desktop"
+        grep -qx 'Exec=env TFLEX_GUI_ERRORS=1 TFLEX_VERSION=17 TFLEX_EDITION=student TFLEX_RENDER=threads tflex %F' "$p/share/applications/tflex17-student.desktop"
+        grep -qx 'Exec=env TFLEX_GUI_ERRORS=1 TFLEX_VERSION=18 TFLEX_EDITION=student TFLEX_RENDER=threads tflex %F' "$p/share/applications/tflex18-student.desktop"
         grep -qx 'StartupWMClass=tflexcad.exe' "$p/share/applications/tflex17.desktop"
         xmllint --noout "$p/share/mime/packages/tflex17.xml"
         mkdir -p mime/packages
