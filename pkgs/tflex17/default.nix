@@ -173,7 +173,7 @@ symlinkJoin {
 
   meta = {
     description = "T-FLEX CAD 17 через Wine: установщик в изолированный префикс, запуск, диагностика (дистрибутив приносит пользователь)";
-    homepage = "https://github.com/Shturmill/T-FLEX-Nix";
+    homepage = "https://github.com/SSSHHHTTTUUUR/T-FLEX-Nix";
     license = lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
     mainProgram = "tflex17";

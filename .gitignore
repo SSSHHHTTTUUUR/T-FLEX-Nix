@@ -15,6 +15,9 @@ result-*
 *.iso
 Prerequisites_T-FLEX_Linux*
 
+# Результаты сборки прокси tfa-ui-proxy
+scripts/tfa-ui-proxy/build/
+
 # Кэш байткода Python
 __pycache__/
 *.pyc

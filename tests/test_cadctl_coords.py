@@ -217,15 +217,15 @@ class TestHwnd(unittest.TestCase):
 
 class TestPaths(unittest.TestCase):
     def test_unix_wine_roundtrip(self) -> None:
-        unix = "/home/tea/a b.grs"
+        unix = "/home/user/a b.grs"
         wine = cadctl.unix_to_wine_path(unix)
-        self.assertEqual(wine, "Z:\\home\\tea\\a b.grs")
+        self.assertEqual(wine, "Z:\\home\\user\\a b.grs")
         self.assertEqual(cadctl.wine_to_unix_path(wine), unix)
-        self.assertEqual(cadctl.wine_to_unix_path("z:/home/tea/a b.grs"), unix)
+        self.assertEqual(cadctl.wine_to_unix_path("z:/home/user/a b.grs"), unix)
 
     def test_relative_rejected(self) -> None:
         with self.assertRaises(ValueError):
-            cadctl.unix_to_wine_path("home/tea/a b.grs")
+            cadctl.unix_to_wine_path("home/user/a b.grs")
 
 
 class TestVerify(unittest.TestCase):

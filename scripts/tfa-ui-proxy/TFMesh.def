@@ -1,0 +1,3 @@
+LIBRARY TFMesh
+EXPORTS
+  SimmetrixMeshGenerateCallback=TFMesh_real.SimmetrixMeshGenerateCallback

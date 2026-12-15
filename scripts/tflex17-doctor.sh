@@ -206,7 +206,7 @@ fi
 section "Графика"
 note "сеанс: ${XDG_SESSION_TYPE:-неизвестно}; DISPLAY=${DISPLAY:-не задан}; WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-не задан}"
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
-  note "Hyprland: T-FLEX работает через XWayland; при дробном масштабе см. TFLEX_DPI и раздел «Масштаб XWayland» в README"
+  note "Hyprland: T-FLEX работает через XWayland; при дробном масштабе см. TFLEX_DPI и раздел «Масштаб XWayland» в docs/internals.md"
 fi
 if [ -z "${DISPLAY:-}" ]; then
   if [ -n "${WAYLAND_DISPLAY:-}" ]; then
@@ -363,7 +363,7 @@ if [ "$state" = win64 ]; then
           if [ "${TFLEX_SOLVER:-proxy}" = native ]; then
             note "SolverPath не задан или указывает на FEMEngine.exe: TFLEX_SOLVER=native, обход портов выключен"
           else
-            warn "SolverPath не задан или указывает на FEMEngine.exe: под Wine возможен сбой второго порта (см. README, FEMProxy.exe)"
+            warn "SolverPath не задан или указывает на FEMEngine.exe: под Wine возможен сбой второго порта (см. docs/internals.md, FEMProxy.exe)"
           fi
           ;;
         *)
